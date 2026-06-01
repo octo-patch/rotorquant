@@ -1,8 +1,9 @@
 """
-MiniMax-M2.7 KV Cache Compression Validation.
+MiniMax-M3 / M2.7 KV Cache Compression Validation.
 
 Demonstrates IsoQuant / PlanarQuant KV cache compression on
-MiniMax-M2.7 (MiniMaxAI/MiniMax-M2.7), a 230B MoE model with:
+the MiniMax family (MiniMaxAI/MiniMax-M3 by default, MiniMax-M2.7 still
+supported as a fallback). Both share the same MoE attention layout:
   - head_dim = 128  (4D quaternion blocks align perfectly)
   - num_kv_heads = 8  (GQA: 48 query heads, 8 KV heads)
   - num_layers = 62
@@ -10,12 +11,13 @@ MiniMax-M2.7 (MiniMaxAI/MiniMax-M2.7), a 230B MoE model with:
 
 Requirements:
     pip install -e ".[validate]"
-    # MiniMax-M2.7 requires trust_remote_code=True and ~48 GB GPU VRAM
+    # The MiniMax checkpoints require trust_remote_code=True and ~48 GB GPU VRAM
     # (with 4-bit bitsandbytes quantization).
 
 Usage:
-    python turboquant/validate_minimax_m2.py
-    python turboquant/validate_minimax_m2.py --dry-run   # synthetic benchmark only
+    python turboquant/validate_minimax_m2.py                          # M3 (default)
+    python turboquant/validate_minimax_m2.py --model MiniMax-M2.7     # legacy M2.7
+    python turboquant/validate_minimax_m2.py --dry-run                # synthetic only
 """
 
 import argparse
@@ -33,8 +35,9 @@ from turboquant.isoquant import IsoQuantMSE
 from turboquant.planarquant import PlanarQuantMSE
 from turboquant.compressors import TurboQuantCompressorV2, TurboQuantCompressorMSE
 
-# ── MiniMax-M2.7 architecture constants ─────────────────────────────
-MODEL_NAME = "MiniMaxAI/MiniMax-M2.7"
+# ── MiniMax architecture constants (M3 / M2.7 share the same MoE layout) ───
+SUPPORTED_MODELS = ("MiniMax-M3", "MiniMax-M2.7")
+DEFAULT_MODEL = "MiniMax-M3"
 HEAD_DIM = 128
 NUM_KV_HEADS = 8
 NUM_ATTN_HEADS = 48
@@ -122,7 +125,7 @@ def _compress_and_score_turbo(keys: torch.Tensor, query: torch.Tensor,
 
 def run_synthetic_benchmark(seq_len: int = 2048, n_layers: int = 8):
     """
-    Benchmark on synthetic KV tensors with MiniMax-M2.7 dimensions.
+    Benchmark on synthetic KV tensors with MiniMax M3 / M2.7 dimensions.
 
     No model loading required — useful for CI / quick sanity checks.
     """
@@ -168,14 +171,15 @@ def run_synthetic_benchmark(seq_len: int = 2048, n_layers: int = 8):
               f"top1: {100*turbo_top1/turbo_n:.1f}%")
 
 
-# ── Full validation with real MiniMax-M2.7 model ──────────────────────
+# ── Full validation with real MiniMax model ───────────────────────────
 
-def run_model_validation(target_tokens: int = 2048):
+def run_model_validation(model_id: str = DEFAULT_MODEL, target_tokens: int = 2048):
     """
-    Run KV cache compression validation on a real MiniMax-M2.7 forward pass.
+    Run KV cache compression validation on a real MiniMax forward pass.
 
     Loads the model with 4-bit quantization (bitsandbytes NF4) to fit in
-    available GPU VRAM.
+    available GPU VRAM. Defaults to ``MiniMax-M3``; pass ``MiniMax-M2.7``
+    via ``--model`` to validate against the previous flagship.
     """
     try:
         from transformers import AutoModelForCausalLM, AutoTokenizer, BitsAndBytesConfig
@@ -184,10 +188,11 @@ def run_model_validation(target_tokens: int = 2048):
         sys.exit(1)
 
     if not torch.cuda.is_available():
-        print("ERROR: CUDA GPU required for MiniMax-M2.7 model validation.")
+        print(f"ERROR: CUDA GPU required for {model_id} model validation.")
         sys.exit(1)
 
-    print(f"\nLoading {MODEL_NAME} with 4-bit NF4 quantization…")
+    repo_id = f"MiniMaxAI/{model_id}"
+    print(f"\nLoading {repo_id} with 4-bit NF4 quantization…")
     bnb_cfg = BitsAndBytesConfig(
         load_in_4bit=True,
         bnb_4bit_compute_dtype=torch.bfloat16,
@@ -195,9 +200,9 @@ def run_model_validation(target_tokens: int = 2048):
         bnb_4bit_use_double_quant=True,
     )
 
-    tokenizer = AutoTokenizer.from_pretrained(MODEL_NAME, trust_remote_code=True)
+    tokenizer = AutoTokenizer.from_pretrained(repo_id, trust_remote_code=True)
     model = AutoModelForCausalLM.from_pretrained(
-        MODEL_NAME,
+        repo_id,
         quantization_config=bnb_cfg,
         device_map="auto",
         trust_remote_code=True,
@@ -266,10 +271,10 @@ def run_model_validation(target_tokens: int = 2048):
 
 # ── Memory estimate ───────────────────────────────────────────────────
 
-def print_memory_estimate(seq_len: int = 32768):
-    """Print KV cache memory breakdown for MiniMax-M2.7 at various compressions."""
+def print_memory_estimate(seq_len: int = 32768, model_id: str = DEFAULT_MODEL):
+    """Print KV cache memory breakdown for MiniMax at various compressions."""
     print(f"\n{'─' * 60}")
-    print(f"KV Cache Memory: MiniMax-M2.7, seq={seq_len:,}")
+    print(f"KV Cache Memory: {model_id}, seq={seq_len:,}")
     print(f"  (kv_heads={NUM_KV_HEADS}, head_dim={HEAD_DIM}, layers={NUM_LAYERS})")
     print(f"{'─' * 60}")
 
@@ -290,7 +295,11 @@ def print_memory_estimate(seq_len: int = 32768):
 
 def main():
     parser = argparse.ArgumentParser(
-        description="Validate IsoQuant KV cache compression on MiniMax-M2.7"
+        description="Validate IsoQuant KV cache compression on MiniMax (M3 default)"
+    )
+    parser.add_argument(
+        "--model", choices=SUPPORTED_MODELS, default=DEFAULT_MODEL,
+        help=f"MiniMax checkpoint to validate (default: {DEFAULT_MODEL})"
     )
     parser.add_argument(
         "--dry-run", action="store_true",
@@ -307,17 +316,17 @@ def main():
     args = parser.parse_args()
 
     print("=" * 60)
-    print("RotorQuant × MiniMax-M2.7 KV Cache Compression")
+    print(f"RotorQuant × {args.model} KV Cache Compression")
     print("=" * 60)
     print(f"Model architecture: {HEAD_DIM}D head, {NUM_KV_HEADS} KV heads, "
           f"{NUM_LAYERS} layers, GQA")
 
-    print_memory_estimate(seq_len=32768)
+    print_memory_estimate(seq_len=32768, model_id=args.model)
 
     run_synthetic_benchmark(seq_len=2048, n_layers=args.layers)
 
     if not args.dry_run:
-        run_model_validation(target_tokens=args.seq_len)
+        run_model_validation(model_id=args.model, target_tokens=args.seq_len)
 
     print("\n" + "=" * 60)
     print("DONE")

@@ -1,8 +1,9 @@
 """
-Tests for MiniMax-M2.7 KV cache compression compatibility.
+Tests for MiniMax-M3 / M2.7 KV cache compression compatibility.
 
 Validates that IsoQuant / PlanarQuant / LiteratiQuant work correctly
-with MiniMax-M2.7's architecture dimensions:
+with the MiniMax family architecture dimensions (M3 is the new default,
+M2.7 is the previous flagship and shares the same MoE attention layout):
   - head_dim = 128
   - num_kv_heads = 8  (GQA: 48 query heads, 8 KV heads)
   - num_layers = 62
@@ -24,7 +25,7 @@ from turboquant.planarquant import PlanarQuantMSE, PlanarQuantProd
 from turboquant.literatiquant import LiteratiQuantMSE, LiteratiQuantKVCache
 from turboquant.compressors import TurboQuantCompressorV2, TurboQuantCompressorMSE
 
-# ── MiniMax-M2.7 architecture constants ──────────────────────────────
+# ── MiniMax-M3 / M2.7 architecture constants ─────────────────────────
 HEAD_DIM = 128
 NUM_KV_HEADS = 8
 NUM_ATTN_HEADS = 48
@@ -36,7 +37,7 @@ GQA_RATIO = NUM_ATTN_HEADS // NUM_KV_HEADS  # 6
 
 @pytest.fixture(scope="module")
 def minimax_kv_cache():
-    """Synthetic KV cache with MiniMax-M2.7 dimensions (single-batch)."""
+    """Synthetic KV cache with MiniMax-M3 / M2.7 dimensions (single-batch)."""
     torch.manual_seed(42)
     seq_len = 512
     batch = 1
@@ -49,7 +50,7 @@ def minimax_kv_cache():
 
 @pytest.fixture(scope="module")
 def minimax_query():
-    """Synthetic query tensor matching MiniMax-M2.7 attention head dim."""
+    """Synthetic query tensor matching MiniMax attention head dim."""
     torch.manual_seed(99)
     # Queries use full num_attn_heads; KV use num_kv_heads (GQA)
     q = torch.randn(1, NUM_ATTN_HEADS, 1, HEAD_DIM)
@@ -59,7 +60,7 @@ def minimax_query():
 # ── IsoQuantMSE tests ─────────────────────────────────────────────────
 
 class TestIsoQuantMiniMax:
-    """IsoQuant on MiniMax-M2.7 head_dim=128 vectors."""
+    """IsoQuant on MiniMax-M3 / M2.7 head_dim=128 vectors."""
 
     @pytest.mark.parametrize("bits", [2, 3, 4])
     def test_output_shape(self, minimax_kv_cache, bits):
@@ -83,7 +84,7 @@ class TestIsoQuantMiniMax:
         assert mse < 1.5, f"MSE {mse:.4f} unexpectedly high for {bits}-bit IsoQuant"
 
     def test_mse_decreases_with_bits(self, minimax_kv_cache):
-        """Higher bits → lower MSE on MiniMax-M2.7 dimensions."""
+        """Higher bits → lower MSE on MiniMax head dimensions."""
         keys, _ = minimax_kv_cache
         flat_keys = keys.view(-1, HEAD_DIM)
         mses = []
@@ -106,7 +107,7 @@ class TestIsoQuantMiniMax:
 # ── PlanarQuantMSE tests ──────────────────────────────────────────────
 
 class TestPlanarQuantMiniMax:
-    """PlanarQuant on MiniMax-M2.7 dimensions."""
+    """PlanarQuant on MiniMax-M3 / M2.7 dimensions."""
 
     @pytest.mark.parametrize("bits", [2, 3, 4])
     def test_output_shape(self, minimax_kv_cache, bits):
@@ -140,7 +141,7 @@ class TestGQACompatibility:
     """Tests that the quantizers handle GQA (num_kv_heads != num_query_heads)."""
 
     def test_kv_head_count(self):
-        """MiniMax-M2.7 GQA: 8 KV heads serving 48 query heads."""
+        """MiniMax M3 / M2.7 GQA: 8 KV heads serving 48 query heads."""
         assert NUM_KV_HEADS == 8
         assert NUM_ATTN_HEADS == 48
         assert NUM_ATTN_HEADS % NUM_KV_HEADS == 0  # clean group ratio
@@ -178,7 +179,7 @@ class TestGQACompatibility:
 class TestAttentionScoreFidelity:
     """
     Verify that compressed KV cache preserves top-k attention token ranking,
-    which is critical for MiniMax-M2.7's long-context capabilities (204K).
+    which is critical for MiniMax's long-context capabilities (204K).
     """
 
     @pytest.mark.parametrize("bits", [3, 4])
@@ -236,7 +237,7 @@ class TestAttentionScoreFidelity:
         avg_cos = sum(cos_sims) / len(cos_sims)
         assert avg_cos > 0.8, (
             f"Average cosine sim {avg_cos:.4f} too low for {bits}-bit "
-            f"IsoQuant on MiniMax-M2.7 dimensions"
+            f"IsoQuant on MiniMax head dimensions"
         )
 
 
@@ -246,7 +247,7 @@ class TestLiteratiQuantMiniMax:
     """1-bit KV cache compression for ultra-high compression ratios."""
 
     def test_kv_cache_compress_decompress(self, minimax_kv_cache):
-        """LiteratiQuantKVCache round-trip on MiniMax-M2.7 KV tensors."""
+        """LiteratiQuantKVCache round-trip on MiniMax KV tensors."""
         keys, _ = minimax_kv_cache
         B, H, S, D = keys.shape
 
@@ -274,7 +275,7 @@ class TestLiteratiQuantMiniMax:
 # ── TurboQuantCompressor tests ────────────────────────────────────────
 
 class TestTurboQuantMiniMax:
-    """TurboQuant asymmetric estimator with MiniMax-M2.7 dimensions."""
+    """TurboQuant asymmetric estimator with MiniMax-M3 / M2.7 dimensions."""
 
     @pytest.mark.parametrize("bits", [2, 3, 4])
     def test_compress_and_reconstruct_shape(self, minimax_kv_cache, bits):
@@ -312,7 +313,7 @@ class TestTurboQuantMiniMax:
 # ── Memory estimate tests ─────────────────────────────────────────────
 
 class TestMemoryEstimate:
-    """Verify compression ratio math for MiniMax-M2.7 long-context scenarios."""
+    """Verify compression ratio math for MiniMax long-context scenarios."""
 
     @pytest.mark.parametrize("seq_len,bits", [
         (32_768, 3),
